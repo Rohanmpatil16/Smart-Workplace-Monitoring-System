@@ -1,14 +1,37 @@
 const fs = require('fs');
 const path = require('path');
-const Database = require('better-sqlite3');
-
 const DB_DIR = path.join(__dirname, '../data');
 const DB_PATH = path.join(DB_DIR, 'database.sqlite');
+
+function getDatabaseInstance(dbPath) {
+  try {
+    const BetterSqlite3 = require('better-sqlite3');
+    return new BetterSqlite3(dbPath, { verbose: null });
+  } catch (err) {
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(dbPath);
+    // Polyfill transaction method for compatibility with better-sqlite3 API
+    db.transaction = function (fn) {
+      return function (...args) {
+        db.exec('BEGIN');
+        try {
+          const result = fn(...args);
+          db.exec('COMMIT');
+          return result;
+        } catch (error) {
+          db.exec('ROLLBACK');
+          throw error;
+        }
+      };
+    };
+    return db;
+  }
+}
 
 class DbService {
   constructor() {
     this.ensureDbExists();
-    this.db = new Database(DB_PATH, { verbose: null }); // Set to console.log for debugging SQL
+    this.db = getDatabaseInstance(DB_PATH);
     this.initTables();
   }
 
@@ -58,10 +81,10 @@ class DbService {
         { key: 'adminPhone', value: '' },
         { key: 'supervisorPhone', value: '' },
         { key: 'thresholdTemp', value: '40' },
-        { key: 'thresholdSmoke', value: '3500' },
+        { key: 'thresholdSmoke', value: '1800' },
         { key: 'thresholdCurrent', value: '8.0' },
-        { key: 'enableFlame', value: '0' },
-        { key: 'enableSmoke', value: '0' }
+        { key: 'enableFlame', value: '1' },
+        { key: 'enableSmoke', value: '1' }
       ]);
     }
   }

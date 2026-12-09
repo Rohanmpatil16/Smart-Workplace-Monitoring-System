@@ -15,7 +15,7 @@ const EmergencyControl = () => {
     adminPhone: settings.adminPhone || '',
     supervisorPhone: settings.supervisorPhone || '',
     thresholdTemp: settings.thresholdTemp || 40,
-    thresholdSmoke: settings.thresholdSmoke || 3500,
+    thresholdSmoke: settings.thresholdSmoke || 1800,
     thresholdCurrent: settings.thresholdCurrent || 8.0,
   });
 
@@ -25,7 +25,7 @@ const EmergencyControl = () => {
       adminPhone: settings.adminPhone || '',
       supervisorPhone: settings.supervisorPhone || '',
       thresholdTemp: settings.thresholdTemp || 40,
-      thresholdSmoke: settings.thresholdSmoke || 3500,
+      thresholdSmoke: settings.thresholdSmoke || 1800,
       thresholdCurrent: settings.thresholdCurrent || 8.0,
     });
   }, [settings]);

@@ -10,11 +10,11 @@
 #include <ArduinoJson.h>
 
 // ---------------------- Network Settings ----------------------
-const char* WIFI_SSID = "YOUR_WIFI_SSID";
-const char* WIFI_PASSWORD = "YOUR_WIFI_PASSWORD";
+const char* WIFI_SSID = "Apurv";
+const char* WIFI_PASSWORD = "12345678";
 // PC LAN IP Address running the backend server (from ipconfig: 10.57.125.249)
 // If your PC reconnects or IP changes, update this address accordingly.
-const char* SERVER_URL = "http://10.57.125.249:5000";
+const char* SERVER_URL = "http://192.168.137.1:5000";
 
 const char* DEVICE_ID = "ESP32-01";
 
@@ -64,15 +64,15 @@ const unsigned long gsmCallDurationMillis = 15000; // 15 seconds ring time befor
 // ---------------------- Alert Thresholds (Dynamic) ----------------------
 // ---------------------- Alert Thresholds (Dynamic) ----------------------
 float temperatureThreshold = 40.0;
-int smokeThreshold = 3500;
+int smokeThreshold = 1800;
 float currentThreshold = 8.0; // Over-current threshold set for 4-6A regular operating load
 String adminPhoneStr = "";
 
 // ---------------------- Sensor Enable Toggles ----------------------
 bool enableTemp = true;
-bool enableSmoke = false;      // Damaged MQ sensor - disabled by default to prevent false alerts
+bool enableSmoke = true;       // Replaced new sensor - active
 bool enableCurrent = true;
-bool enableFlame = false;      // Damaged Flame sensor - disabled by default to prevent false alerts
+bool enableFlame = true;       // Replaced new sensor - active
 bool enableVibration = true;   // Confirmed working correctly
 
 // ---------------------- Variables ----------------------
@@ -80,7 +80,8 @@ float temperature = 0;
 float humidity = 0;
 
 int smokeValue = 280;
-int flameValue = HIGH; // Default to SAFE (HIGH = No Fire)
+int flameValue = 1; // 1 = SAFE, 0 = FIRE DETECTED
+int flameIdleState = HIGH; // Auto-calibrated in setup()
 int vibration = 0;
 int currentADC = 0;
 int zeroCurrentADC = 2048; // Calibrated dynamically in setup()
@@ -146,19 +147,19 @@ void playStartupAudio() {
   display.println("Boot Sequence:");
   
   display.println("> Welcome"); display.display();
-  player.play(1); safeDelay(6000);
+  player.play(1); safeDelay(3000);
   
   display.println("> Initializing"); display.display();
-  player.play(2); safeDelay(6000);
+  player.play(2); safeDelay(3000);
   
   display.println("> WiFi Connect"); display.display();
-  player.play(3); safeDelay(6000);
+  player.play(3); safeDelay(3000);
   
   display.println("> Connected"); display.display();
-  player.play(4); safeDelay(6000);
+  player.play(4); safeDelay(3000);
   
   display.println("> Activated"); display.display();
-  player.play(5); safeDelay(6000);
+  player.play(5); safeDelay(3000);
   
   display.clearDisplay();
 }
@@ -183,8 +184,19 @@ void setup() {
   pinMode(RED_LED, OUTPUT);
   pinMode(BUZZER, OUTPUT);
 
-  pinMode(FLAME_PIN, INPUT_PULLUP);
+  pinMode(FLAME_PIN, INPUT); // HW-072 uses onboard LM393 pullup
   pinMode(VIBRATION_PIN, INPUT);
+  
+  // Calibrate ambient idle baseline for HW-072 flame sensor
+  delay(50);
+  int highSamples = 0;
+  for (int i = 0; i < 20; i++) {
+    if (digitalRead(FLAME_PIN) == HIGH) highSamples++;
+    delay(5);
+  }
+  flameIdleState = (highSamples >= 10) ? HIGH : LOW;
+  Serial.print("[FLAME HW-072] Calibrated baseline: ");
+  Serial.println(flameIdleState == HIGH ? "HIGH (Active-LOW on fire)" : "LOW (Active-HIGH on fire)");
   pinMode(DHTPIN, INPUT_PULLUP); // Enable pull-up for DHT22 line
 
   // STARTUP STATE: Green ON, Red OFF
@@ -275,12 +287,29 @@ void connectWiFi() {
 // SENSOR READING (Fast & Slow)
 //----------------------------------------------------
 void readSensorsFast() {
-  // Flame Sensor (damaged physically - safely filtered)
+  // Flame Sensor (HW-072 Auto-Adaptive Detection)
   int rawFlame = digitalRead(FLAME_PIN);
-  if (!enableFlame) {
-    flameValue = HIGH; // Force SAFE state (HIGH = No Fire)
+  bool flameDetected = false;
+  
+  // Triggers if state changes from idle baseline, or if explicitly LOW (standard HW-072)
+  if (flameIdleState == HIGH) {
+    flameDetected = (rawFlame == LOW);
   } else {
-    flameValue = rawFlame;
+    flameDetected = (rawFlame == HIGH);
+  }
+
+  if (!enableFlame) {
+    flameValue = 1; // 1 = SAFE
+  } else {
+    flameValue = flameDetected ? 0 : 1; // 0 = FIRE, 1 = SAFE
+  }
+
+  static int lastFlameState = -1;
+  if (flameValue != lastFlameState) {
+    lastFlameState = flameValue;
+    Serial.print("[FLAME HW-072] Pin 27 raw: ");
+    Serial.print(rawFlame);
+    Serial.println(flameValue == 0 ? " -> FIRE DETECTED!" : " -> Safe");
   }
 
   // Smoke Sensor (damaged physically - safely filtered)
@@ -291,8 +320,17 @@ void readSensorsFast() {
     smokeValue = rawSmoke;
   }
 
-  // Vibration Sensor (Confirmed working)
-  vibration = digitalRead(VIBRATION_PIN);
+  // Vibration Sensor (SW-420 with 5-second latch hold for stable audio playback)
+  static unsigned long vibrationTriggerMillis = 0;
+  const unsigned long vibrationHoldDuration = 5000;
+  int rawVibration = digitalRead(VIBRATION_PIN);
+
+  if (rawVibration == HIGH) {
+    vibrationTriggerMillis = millis();
+    Serial.println("[SENSOR] >>> SW-420 Physical Vibration Tap Detected on Pin 5! <<<");
+  }
+
+  vibration = (millis() - vibrationTriggerMillis < vibrationHoldDuration) ? HIGH : LOW;
 
   // Current Sensor (ACS712 with robust AC/DC sampling over 40ms)
   int maxADC = 0;
@@ -402,8 +440,7 @@ void updateLCD() {
     lcd.print("MQ:");
     lcd.print(smokeValue);
     lcd.print(" Fire:");
-    if (flameValue == LOW && enableFlame) lcd.print("YES");
-    else lcd.print("NO ");
+    if (flameValue == 0 && enableFlame) lcd.print("YES"); else lcd.print("NO ");
   }
 }
 
@@ -414,7 +451,7 @@ void updateOLED() {
   display.setCursor(0, 0); display.print("Current: "); display.print(currentAmp, 2); display.print("A");
   display.setCursor(0, 18); display.print("Temp: "); display.print(temperature, 1); display.print("C");
   display.setCursor(0, 36); display.print("Vib: "); display.print(vibration ? "YES" : "NO");
-  display.setCursor(0, 54); display.print("Smoke: "); display.print(smokeValue);
+  display.setCursor(0, 54); display.print("Smk:"); display.print(smokeValue); display.print(" Flm:"); display.print((flameValue == 0 && enableFlame) ? "FIRE" : "OK");
   
   display.display();
 }
@@ -500,7 +537,10 @@ void checkConditions() {
   int dangerType = 0; 
   String dangerTypeStr = "SAFE";
 
-  if (enableFlame && flameValue == LOW) {
+  // Vibration prioritized so physical shock is immediately heard and never blocked
+  if (enableVibration && vibration == HIGH) {
+    dangerType = 5; currentDanger = true; dangerTypeStr = "VIBRATION";
+  } else if (enableFlame && flameValue == 0) {
     dangerType = 2; currentDanger = true; dangerTypeStr = "FIRE";
   } else if (enableSmoke && smokeValue > smokeThreshold) {  
     dangerType = 1; currentDanger = true; dangerTypeStr = "SMOKE";
@@ -508,8 +548,6 @@ void checkConditions() {
     dangerType = 3; currentDanger = true; dangerTypeStr = "HIGH_TEMP";
   } else if (enableCurrent && currentAmp > currentThreshold) {  
     dangerType = 4; currentDanger = true; dangerTypeStr = "OVER_CURRENT";
-  } else if (enableVibration && vibration == HIGH) {
-    dangerType = 5; currentDanger = true; dangerTypeStr = "VIBRATION";
   }
 
   currentDangerTypeStr = dangerTypeStr;
@@ -527,8 +565,24 @@ void checkConditions() {
     
     // Play audio alert repeatedly
     if (millis() - lastAudioPlayMillis >= audioRepeatInterval) {
-      if (dangerType == 1) player.play(6); 
-      else player.play(7); 
+      if (dangerType == 5) {
+        Serial.println("[AUDIO] >>> Playing 0009.mp3 (Vibration Detected) <<<");
+        player.play(9);
+        player.playMp3Folder(9);
+      } else if (dangerType == 1) {
+        Serial.println("[AUDIO] >>> Playing 0006.mp3 (Smoke Detected) <<<");
+        player.play(6);
+        player.playMp3Folder(6);
+      } else if (dangerType == 2) {
+        Serial.println("[AUDIO] >>> Playing 0007.mp3 (Fire Detected) <<<");
+        player.play(7);
+        player.playMp3Folder(7);
+      } else {
+        Serial.println("[AUDIO] >>> Playing 0007.mp3 (Emergency Alarm) <<<");
+        player.play(7);
+        player.playMp3Folder(7);
+      }
+      safeDelay(3000); // 3-second delay after playing any audio
       lastAudioPlayMillis = millis();
     }
     
@@ -551,7 +605,10 @@ void checkConditions() {
     digitalWrite(BUZZER, LOW); 
 
     if (isDangerState) {
-      player.play(8); 
+      Serial.println("[AUDIO] >>> Playing 0008.mp3 (Safe & Normal) <<<");
+      player.play(8);
+      player.playMp3Folder(8);
+      safeDelay(3000); // 3-second delay after playing any audio
       isDangerState = false;
       alertDebounceActive = false; // Reset debounce so next event can trigger SMS
     }
